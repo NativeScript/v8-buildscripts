@@ -1,0 +1,128 @@
+diff --git a/include/v8-initialization.h b/include/v8-initialization.h
+index 02f3acf..ba68f32 100644
+--- a/include/v8-initialization.h
++++ b/include/v8-initialization.h
+@@ -55,6 +55,18 @@ using DcheckErrorCallback = void (*)(const char* file, int line,
+ using V8FatalErrorCallback = void (*)(const char* file, int line,
+                                       const char* message);
+ 
++/**
++ * Defined when V8 has V8::SetIdentifierCodePointCallback.
++ */
++#define V8_HAS_IDENTIFIER_CODE_POINT_CALLBACK 1
++
++/**
++ * Tells whether a code point can be in a JavaScript identifier: as its first
++ * character (ID_Start) if is_start is true, else after it (ID_Continue).
++ */
++using IdentifierCodePointCallback = bool (*)(uint32_t code_point,
++                                             bool is_start);
++
+ /**
+  * Container class for static utility functions.
+  */
+@@ -175,6 +187,18 @@ class V8_EXPORT V8 {
+   static bool InitializeICUDefaultLocation(const char* exec_path,
+                                            const char* icu_data_file = nullptr);
+ 
++  /**
++   * Without ICU, V8 knows only the identifier characters of an old Unicode
++   * version, and none above U+FFFF. The callback is asked about the characters
++   * V8 would reject, always valid code points above U+00FF and never
++   * surrogates. V8 built with ICU does not call it.
++   *
++   * Set it before creating an isolate and do not change it afterwards. It is
++   * called on any thread that parses JavaScript, and must not call into V8.
++   */
++  static void SetIdentifierCodePointCallback(
++      IdentifierCodePointCallback callback);
++
+   /**
+    * Initialize the external startup data. The embedder only needs to
+    * invoke this method when external startup data was enabled in a build.
+diff --git a/src/api/api.cc b/src/api/api.cc
+index cd501c4..3fac71b 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -6512,6 +6512,11 @@ bool v8::V8::InitializeICUDefaultLocation(const char* exec_path,
+   return i::InitializeICUDefaultLocation(exec_path, icu_data_file);
+ }
+ 
++void v8::V8::SetIdentifierCodePointCallback(
++    IdentifierCodePointCallback callback) {
++  unibrow::EmbedderIdentifier::SetCallback(callback);
++}
++
+ void v8::V8::InitializeExternalStartupData(const char* directory_path) {
+   i::InitializeExternalStartupData(directory_path);
+ }
+diff --git a/src/strings/char-predicates.h b/src/strings/char-predicates.h
+index d0c1b22..6da31bd 100644
+--- a/src/strings/char-predicates.h
++++ b/src/strings/char-predicates.h
+@@ -44,7 +44,8 @@ V8_EXPORT_PRIVATE bool IsIdentifierStartSlow(base::uc32 c);
+ #else
+ inline bool IsIdentifierStartSlow(base::uc32 c) {
+   // Non-BMP characters are not supported without I18N.
+-  return (c <= 0xFFFF) ? unibrow::ID_Start::Is(c) : false;
++  if (c <= 0xFFFF && unibrow::ID_Start::Is(c)) return true;
++  return unibrow::EmbedderIdentifier::Is(c, true);
+ }
+ #endif
+ 
+@@ -59,10 +60,11 @@ V8_EXPORT_PRIVATE bool IsIdentifierPartSlow(base::uc32 c);
+ #else
+ inline bool IsIdentifierPartSlow(base::uc32 c) {
+   // Non-BMP charaacters are not supported without I18N.
+-  if (c <= 0xFFFF) {
+-    return unibrow::ID_Start::Is(c) || unibrow::ID_Continue::Is(c);
++  if (c <= 0xFFFF &&
++      (unibrow::ID_Start::Is(c) || unibrow::ID_Continue::Is(c))) {
++    return true;
+   }
+-  return false;
++  return unibrow::EmbedderIdentifier::Is(c, false);
+ }
+ #endif
+ 
+diff --git a/src/strings/unicode.cc b/src/strings/unicode.cc
+index d213ea6..4063b8a 100644
+--- a/src/strings/unicode.cc
++++ b/src/strings/unicode.cc
+@@ -2706,4 +2706,13 @@ int UnicodeData::GetByteCount() {
+ }
+ #endif  // !V8_INTL_SUPPORT
+ 
++EmbedderIdentifier::Callback EmbedderIdentifier::callback_ = nullptr;
++
++bool EmbedderIdentifier::Is(uchar c, bool is_start) {
++  // The scanner also asks about kEndOfInput and about lone surrogates.
++  if (callback_ == nullptr || c <= 0xFF || c > 0x10FFFF) return false;
++  if (c >= 0xD800 && c <= 0xDFFF) return false;
++  return callback_(c, is_start);
++}
++
+ }  // namespace unibrow
+diff --git a/src/strings/unicode.h b/src/strings/unicode.h
+index 79252be..d0226a0 100644
+--- a/src/strings/unicode.h
++++ b/src/strings/unicode.h
+@@ -254,6 +254,18 @@ class V8_EXPORT_PRIVATE Wtf8 {
+ };
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
++// Identifier characters that only the embedder knows about. See
++// v8::V8::SetIdentifierCodePointCallback.
++class V8_EXPORT_PRIVATE EmbedderIdentifier {
++ public:
++  using Callback = bool (*)(uint32_t code_point, bool is_start);
++  static void SetCallback(Callback callback) { callback_ = callback; }
++  static bool Is(uchar c, bool is_start);
++
++ private:
++  static Callback callback_;
++};
++
+ struct Uppercase {
+   static bool Is(uchar c);
+ };
