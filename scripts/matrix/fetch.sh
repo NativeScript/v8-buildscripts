@@ -103,6 +103,10 @@ git -C v8 apply "$ROOT_DIR/patches/v8_interceptor_define_descriptor.patch"
 # turns it off.
 git -C v8 apply "$ROOT_DIR/patches/v8_declined_interceptor_store_fast_path.patch"
 
+# Lets the embedder accept identifier characters that V8 built without ICU
+# rejects: everything above U+FFFF, and letters newer than its 2014 tables.
+git -C v8 apply "$ROOT_DIR/patches/v8_identifier_code_point_callback.patch"
+
 if [ "$PLATFORM" = "ios" ]; then
     # Mac Catalyst compiles as iOS but runs on macOS; this gives its JIT build
     # the macOS MAP_JIT + pthread_jit_write_protect_np handling.
